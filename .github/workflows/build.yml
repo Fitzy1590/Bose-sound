@@ -21,15 +21,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build
-        run: ./gradlew --no-daemon assembleDebug
+        run: ./gradlew --no-daemon assembleDebug -PversionCode=${{ github.run_number }}
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk BeamPresets.apk
+      - name: Rename APK and write version.json
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk BeamPresets.apk
+          jq -n --argjson code ${{ github.run_number }} --arg name "0.1.${{ github.run_number }}" \
+                --arg notes "$(printf '%s' "${COMMIT_MSG:-Manual build}" | head -n1)" \
+                '{versionCode: $code, versionName: $name, apk: "BeamPresets.apk", notes: $notes}' > version.json
+          cat version.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: BeamPresets-apk
-          path: BeamPresets.apk
+          path: |
+            BeamPresets.apk
+            version.json
 
       # Keeps one always-current download link for sideloading:
       # https://github.com/<owner>/<repo>/releases/download/latest/BeamPresets.apk
@@ -41,7 +50,9 @@ jobs:
           prerelease: true
           make_latest: false
           target_commitish: ${{ github.sha }}
-          files: BeamPresets.apk
+          files: |
+            BeamPresets.apk
+            version.json
           body: |
             Built from ${{ github.ref_name }} at ${{ github.sha }}.
             Install the same APK on the Shield and on your Android phone.

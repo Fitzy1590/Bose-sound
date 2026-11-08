@@ -1,11 +1,13 @@
 package com.fitzy.beampresets
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.AppOpsManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -64,6 +66,9 @@ class MainActivity : Activity() {
     // Phone only
     private var shieldView: TextView? = null
 
+    private lateinit var updateView: TextView
+    private var updateBusy = false
+
     private var presets: List<Preset> = emptyList()
     private var suppressEvents = false
     private val sendSound = Runnable { sendCurrentSound() }
@@ -103,11 +108,13 @@ class MainActivity : Activity() {
         buildSoundSection()
         buildSaveSection()
         if (isTv) buildAssignSection()
+        buildSettings()
         buildHelp()
 
         rebuildPresetGrids()
         if (store.beamIp != null) readFromBeam(quiet = true)
         if (!isTv && store.shieldHost != null) loadPresetsFromShield()
+        if (savedInstanceState == null && store.checkUpdatesOnLaunch) checkForUpdates(silent = true)
     }
 
     override fun onResume() {
@@ -328,6 +335,84 @@ class MainActivity : Activity() {
         content.addView(assignBox)
         rulesView = note("")
         drawAssign(null)
+    }
+
+    private fun buildSettings() {
+        heading("Settings")
+        val (_, name) = Updater.installedVersion(this)
+        note("Beam Presets version $name").setTextColor(ink)
+        switch("Check for updates when the app opens", store.checkUpdatesOnLaunch) { on ->
+            store.checkUpdatesOnLaunch = on
+        }
+        content.addView(button("Check for updates now") { checkForUpdates(silent = false) })
+        updateView = note("")
+    }
+
+    // ---- Updates --------------------------------------------------------------------------
+
+    private fun checkForUpdates(silent: Boolean) {
+        if (updateBusy) return
+        updateBusy = true
+        if (!silent) updateView.text = "Checking for updates…"
+        io.execute {
+            try {
+                val info = Updater.check(this)
+                ui.post {
+                    updateBusy = false
+                    if (info != null) {
+                        updateView.text = "Version ${info.versionName} is available."
+                        showUpdateDialog(info)
+                    } else if (!silent) {
+                        updateView.text = "You're on the latest version."
+                    }
+                }
+            } catch (e: Exception) {
+                ui.post {
+                    updateBusy = false
+                    if (!silent) updateView.text = "Couldn't check for updates: ${e.message}"
+                }
+            }
+        }
+    }
+
+    private fun showUpdateDialog(info: UpdateInfo) {
+        if (isFinishing || isDestroyed) return
+        val (_, current) = Updater.installedVersion(this)
+        val notes = if (info.notes.isBlank()) "" else "\n\nWhat's new: ${info.notes}"
+        AlertDialog.Builder(this)
+            .setTitle("Update available")
+            .setMessage("Version ${info.versionName} is ready. You have $current.$notes")
+            .setPositiveButton("Install") { _, _ -> installUpdate(info) }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun installUpdate(info: UpdateInfo) {
+        if (!Updater.canInstall(this)) {
+            updateView.text = "Allow Beam Presets to install apps, come back, then press Check for updates now."
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            } catch (e: ActivityNotFoundException) {
+                updateView.text = "This device has no screen for that permission. From a computer run:\n" +
+                    "adb shell appops set $packageName REQUEST_INSTALL_PACKAGES allow"
+            }
+            return
+        }
+        if (updateBusy) return
+        updateBusy = true
+        updateView.text = "Downloading version ${info.versionName}…"
+        io.execute {
+            try {
+                Updater.downloadAndInstall(this, info) { pct ->
+                    ui.post { updateView.text = "Downloading version ${info.versionName}: $pct%" }
+                }
+                ui.post { updateView.text = "Downloaded. Confirm the install on screen." }
+            } catch (e: Exception) {
+                ui.post { updateView.text = "Update failed: ${e.message}" }
+            } finally {
+                ui.post { updateBusy = false }
+            }
+        }
     }
 
     private fun buildHelp() {

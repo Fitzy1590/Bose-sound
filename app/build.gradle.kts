@@ -11,8 +11,10 @@ android {
         applicationId = "com.fitzy.beampresets"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI passes -PversionCode=<run number> so every build is newer than the last.
+        val code = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionCode = code
+        versionName = "0.1.$code"
     }
 
     // A fixed debug key, committed on purpose, so every CI build is signed the

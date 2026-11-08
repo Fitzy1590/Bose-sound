@@ -113,6 +113,10 @@ class Store(context: Context) {
         get() = prefs.getBoolean("auto", true)
         set(v) = prefs.edit().putBoolean("auto", v).apply()
 
+    var checkUpdatesOnLaunch: Boolean
+        get() = prefs.getBoolean("checkUpdates", true)
+        set(v) = prefs.edit().putBoolean("checkUpdates", v).apply()
+
     var nightEnabled: Boolean
         get() = prefs.getBoolean("night", true)
         set(v) = prefs.edit().putBoolean("night", v).apply()

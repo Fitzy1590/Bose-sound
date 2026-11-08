@@ -54,6 +54,15 @@ Every push builds the APK with GitHub Actions. Download the latest from
 The repo is private, so download it on a signed-in phone or computer, then copy it to the
 Shield (for example with the *Send Files to TV* app, or `adb install`).
 
+### Updates
+
+The app checks for a newer build each time it opens (switch this off under **Settings**), and
+**Settings → Check for updates now** checks on demand. The first update asks you to allow
+Beam Presets to install apps; on a Shield without that screen run
+`adb shell appops set com.fitzy.beampresets REQUEST_INSTALL_PACKAGES allow`.
+Updates read the public `latest` release, so the repo must be public. Each CI build's
+version code is its run number, so every push is newer than the last.
+
 ### On the Shield
 
 1. Install the APK and open **Beam Presets**.
