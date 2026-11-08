@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Beam Presets</string>
+    <string name="service_name">Beam Presets auto-switch</string>
+</resources>
