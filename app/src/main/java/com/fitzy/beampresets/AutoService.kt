@@ -5,6 +5,7 @@ import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.media.MediaMetadata
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
@@ -13,6 +14,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
 import android.service.notification.NotificationListenerService
+import android.widget.Toast
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -34,13 +36,17 @@ class AutoService : NotificationListenerService() {
     data class Status(
         val app: String? = null,
         val title: String? = null,
+        val artist: String? = null,
+        val format: String? = null,
         val playing: Boolean = false,
         /** The last app used other than the home screen and this app. Used to assign rules. */
         val recentApp: String? = null,
         val wanted: String? = null,
         val reason: String = "Starting up",
+        val confidence: Int = 0,
         val applied: String? = null,
         val manual: Boolean = false,
+        val note: String? = null,
         val error: String? = null,
         val updatedAt: Long = 0L,
     )
@@ -70,6 +76,8 @@ class AutoService : NotificationListenerService() {
     private var manualOverride = false
     private var lastContentKey: String? = null
     private var recentApp: String? = null
+    private var lastPlaying: Playing? = null
+    private var capsChecked = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -109,9 +117,21 @@ class AutoService : NotificationListenerService() {
 
     // ---- Working out what's playing -------------------------------------------------------
 
-    private data class NowPlaying(val pkg: String?, val title: String?, val playing: Boolean)
+    private fun category(pkg: String): AppCategory = runCatching {
+        val info = packageManager.getApplicationInfo(pkg, 0)
+        @Suppress("DEPRECATION")
+        val isGameFlag = info.flags and ApplicationInfo.FLAG_IS_GAME != 0
+        when {
+            isGameFlag || info.category == ApplicationInfo.CATEGORY_GAME -> AppCategory.GAME
+            info.category == ApplicationInfo.CATEGORY_AUDIO -> AppCategory.AUDIO
+            info.category == ApplicationInfo.CATEGORY_VIDEO -> AppCategory.VIDEO
+            info.category == ApplicationInfo.CATEGORY_NEWS -> AppCategory.NEWS
+            else -> AppCategory.OTHER
+        }
+    }.getOrDefault(AppCategory.OTHER)
 
-    private fun nowPlaying(): NowPlaying {
+    /** Returns what's playing, and whether a media session says it is actually playing. */
+    private fun nowPlaying(format: String?): Pair<Playing, Boolean> {
         val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
         val controllers = try {
             msm.getActiveSessions(ComponentName(this, AutoService::class.java))
@@ -120,14 +140,24 @@ class AutoService : NotificationListenerService() {
         }
         val active = controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
         if (active != null) {
-            if (active.packageName != packageName) recentApp = active.packageName
+            val pkg = active.packageName
+            if (pkg != packageName) recentApp = pkg
             val md = active.metadata
-            val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
-                ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
-            return NowPlaying(active.packageName, title, true)
+            fun text(key: String) = md?.getString(key)?.takeIf { it.isNotBlank() }
+            return Playing(
+                pkg = pkg,
+                appCategory = category(pkg),
+                title = text(MediaMetadata.METADATA_KEY_TITLE) ?: text(MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
+                artist = text(MediaMetadata.METADATA_KEY_ARTIST) ?: text(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE),
+                album = text(MediaMetadata.METADATA_KEY_ALBUM),
+                genre = text(MediaMetadata.METADATA_KEY_GENRE),
+                durationMs = md?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 },
+                format = format,
+            ) to true
         }
         // Nothing reports playing (some apps don't). Fall back to the app on screen.
-        return NowPlaying(foregroundApp(), null, false)
+        val fg = foregroundApp()
+        return Playing(pkg = fg, appCategory = fg?.let { category(it) } ?: AppCategory.OTHER, format = format) to false
     }
 
     private fun homePackages(): Set<String> {
@@ -157,9 +187,16 @@ class AutoService : NotificationListenerService() {
     }
 
     private fun poll() {
-        val now = nowPlaying()
+        val ip = store.beamIp
+        if (ip != null && !capsChecked) {
+            runCatching { store.capabilities = SonosClient(ip).capabilities() }
+            capsChecked = true
+        }
+        val format = ip?.let { SonosClient(it).inputFormat() }
+        val (now, isPlaying) = nowPlaying(format)
+        lastPlaying = now.takeIf { isPlaying }
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val decision = Classifier.decide(store, now.pkg, now.title, hour)
+        val decision = Classifier.decide(store.autoSettings(), now, hour)
 
         val key = "${now.pkg}|${now.title}|${decision.presetId}"
         if (key != lastContentKey) {
@@ -167,10 +204,14 @@ class AutoService : NotificationListenerService() {
             manualOverride = false // new content: automation takes over again
         }
         status = status.copy(
-            app = now.pkg, title = now.title, playing = now.playing, recentApp = recentApp,
-            wanted = decision.presetId, reason = decision.reason, manual = manualOverride,
-            updatedAt = System.currentTimeMillis(),
+            app = now.pkg, title = now.title, artist = now.artist, format = format, playing = isPlaying,
+            recentApp = recentApp, wanted = decision.presetId, reason = decision.reason,
+            confidence = decision.confidence, manual = manualOverride, updatedAt = System.currentTimeMillis(),
         )
+
+        // Keep the volume under the active preset's cap (e.g. Late night).
+        val cap = lastApplied?.let { store.preset(it) }?.sound?.maxVolume
+        if (ip != null && cap != null) runCatching { SonosClient(ip).capVolume(cap) }
 
         val wanted = decision.presetId
         if (!store.autoEnabled || manualOverride || wanted == null) {
@@ -185,7 +226,15 @@ class AutoService : NotificationListenerService() {
             return
         }
         stableTicks++
-        if (stableTicks >= 2 && wanted != lastApplied) applyNow(wanted, manual = false)
+        if (stableTicks >= 2 && wanted != lastApplied) {
+            if (applyNow(wanted, manual = false) == null) showOnScreen(wanted, decision.reason)
+        }
+    }
+
+    private fun showOnScreen(id: String, reason: String) {
+        if (!store.showOnScreen) return
+        val name = store.preset(id)?.name ?: id
+        main.post { Toast.makeText(this, "Beam: $name\n$reason", Toast.LENGTH_LONG).show() }
     }
 
     /** Sends a preset to the Beam. Call on [worker]. */
@@ -195,10 +244,11 @@ class AutoService : NotificationListenerService() {
             status = status.copy(error = it)
         }
         return try {
-            SonosClient(ip).apply(preset.sound)
+            val note = SonosClient(ip).apply(preset.sound, store.capabilities)
             lastApplied = id
             if (manual) manualOverride = true
-            status = status.copy(applied = id, manual = manualOverride, error = null, updatedAt = System.currentTimeMillis())
+            status = status.copy(applied = id, manual = manualOverride, note = note, error = null,
+                updatedAt = System.currentTimeMillis())
             null
         } catch (e: Exception) {
             val msg = "Couldn't reach the Beam at $ip: ${e.message}"
@@ -207,9 +257,18 @@ class AutoService : NotificationListenerService() {
         }
     }
 
-    /** From the Shield's own screen or the phone: apply now and pause automation until the content changes. */
+    /**
+     * From the Shield's own screen or the phone: apply now and hold it until the
+     * content changes. With learning on, remembers the choice for this channel.
+     */
     fun applyManual(id: String, done: (String?) -> Unit = {}) {
-        worker.execute { done(applyNow(id, manual = true)) }
+        worker.execute {
+            val err = applyNow(id, manual = true)
+            if (err == null && store.learnFromChoices) {
+                lastPlaying?.let { p -> Classifier.learnKey(p)?.let { store.learn(it, id) } }
+            }
+            done(err)
+        }
     }
 
     /** Re-run the rules straight away, e.g. after a setting changes. */
@@ -218,6 +277,7 @@ class AutoService : NotificationListenerService() {
             lastApplied = null
             manualOverride = false
             pending = null
+            capsChecked = false
             runCatching { poll() }
         }
     }
@@ -266,6 +326,12 @@ class AutoService : NotificationListenerService() {
         return JSONObject()
             .put("app", s.app ?: JSONObject.NULL)
             .put("title", s.title ?: JSONObject.NULL)
+            .put("artist", s.artist ?: JSONObject.NULL)
+            .put("format", s.format ?: JSONObject.NULL)
+            .put("confidence", s.confidence)
+            .put("note", s.note ?: JSONObject.NULL)
+            .put("learned", store.learned.size)
+            .put("caps", store.capabilities.toJson())
             .put("playing", s.playing)
             .put("wanted", s.wanted ?: JSONObject.NULL)
             .put("reason", s.reason)
@@ -347,6 +413,10 @@ class AutoService : NotificationListenerService() {
                 latch.await(8, TimeUnit.SECONDS)
                 if (result == null) 200 to statusJson().toString()
                 else 502 to JSONObject().put("error", result).toString()
+            }
+            path == "/learned" && method == "DELETE" -> {
+                store.learned = emptyMap()
+                200 to statusJson().toString()
             }
             path == "/rules" && method == "GET" -> 200 to JSONObject(store.rules as Map<*, *>).toString()
             else -> 404 to JSONObject().put("error", "Not found").toString()

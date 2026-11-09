@@ -49,13 +49,19 @@ class MainActivity : Activity() {
     private lateinit var autoSwitch: Switch
     private lateinit var presetGrid: LinearLayout
     private lateinit var saveGrid: LinearLayout
-    private lateinit var bassLabel: TextView
-    private lateinit var trebleLabel: TextView
-    private lateinit var bassBar: SeekBar
-    private lateinit var trebleBar: SeekBar
+    private lateinit var bass: Knob
+    private lateinit var treble: Knob
+    private lateinit var sub: Knob
+    private lateinit var rearsTv: Knob
+    private lateinit var rearsMusic: Knob
+    private lateinit var lipSync: Knob
+    private lateinit var maxVol: Knob
     private lateinit var loudSwitch: Switch
     private lateinit var speechSwitch: Switch
     private lateinit var nightSwitch: Switch
+    private lateinit var musicFullSwitch: Switch
+    private lateinit var trueplaySwitch: Switch
+    private lateinit var learnedView: TextView
 
     // Shield only
     private var permsView: TextView? = null
@@ -293,32 +299,84 @@ class MainActivity : Activity() {
         content.addView(presetGrid)
     }
 
-    private fun buildSoundSection() {
-        heading("Sound right now")
-        bassLabel = note("Bass").apply { setTextColor(ink) }
-        bassBar = slider()
-        trebleLabel = note("Treble").apply { setTextColor(ink) }
-        trebleBar = slider()
-        loudSwitch = switch("Loudness", true) { scheduleSend() }
-        speechSwitch = switch("Speech Enhancement (clearer voices)", false) { scheduleSend() }
-        nightSwitch = switch("Night Sound (quieter loud bits)", false) { scheduleSend() }
-        content.addView(button("Read from the Beam") { readFromBeam(quiet = false) })
-        updateLabels()
+    private fun signed(v: Int) = if (v > 0) "+$v" else "$v"
+
+    /** A labelled slider from [min] to [max] that sends the sound when moved. */
+    private inner class Knob(
+        private val name: String,
+        private val min: Int,
+        max: Int,
+        start: Int,
+        private val fmt: (Int) -> String = { signed(it) },
+    ) {
+        private val box = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+        private val label = TextView(this@MainActivity).apply {
+            textSize = 14f
+            setTextColor(ink)
+            setPadding(0, dp(6), 0, 0)
+        }
+        private val bar = SeekBar(this@MainActivity).apply {
+            this.max = max - min
+            progress = start - min
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+        }
+
+        init {
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, v: Int, fromUser: Boolean) {
+                    refresh()
+                    if (fromUser && !suppressEvents) scheduleSend()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {}
+            })
+            box.addView(label)
+            box.addView(bar)
+            content.addView(box)
+            refresh()
+        }
+
+        var value: Int
+            get() = bar.progress + min
+            set(v) {
+                bar.progress = v.coerceIn(min, min + bar.max) - min
+                refresh()
+            }
+
+        var visible: Boolean
+            get() = box.visibility == View.VISIBLE
+            set(v) { box.visibility = if (v) View.VISIBLE else View.GONE }
+
+        private fun refresh() { label.text = "$name   ${fmt(value)}" }
     }
 
-    private fun slider(): SeekBar = SeekBar(this).apply {
-        max = 20
-        progress = 10
-        setPadding(dp(8), dp(10), dp(8), dp(10))
-        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                updateLabels()
-                if (fromUser && !suppressEvents) scheduleSend()
-            }
-            override fun onStartTrackingTouch(bar: SeekBar) {}
-            override fun onStopTrackingTouch(bar: SeekBar) {}
-        })
-        content.addView(this)
+    private fun buildSoundSection() {
+        heading("Sound right now")
+        note("Every setting the Beam accepts. Sub and rear settings appear when those speakers are paired.")
+        bass = Knob("Bass", -10, 10, 0)
+        treble = Knob("Treble", -10, 10, 0)
+        loudSwitch = switch("Loudness (fuller sound at low volume)", true) { scheduleSend() }
+        speechSwitch = switch("Speech Enhancement (clearer voices)", false) { scheduleSend() }
+        nightSwitch = switch("Night Sound (quieter loud bits)", false) { scheduleSend() }
+        sub = Knob("Sub level", -15, 15, 0)
+        rearsTv = Knob("Rear speakers, TV", -15, 15, 0)
+        rearsMusic = Knob("Rear speakers, music", -15, 15, 0)
+        musicFullSwitch = switch("Rears play music at full volume (off = ambient)", false) { scheduleSend() }
+        lipSync = Knob("Lip sync delay", 0, 5, 0, fmt = { "$it" })
+        maxVol = Knob("Volume cap", 0, 100, 0, fmt = { if (it == 0) "off" else "$it" })
+        trueplaySwitch = switch("Trueplay room tuning", true) { scheduleSend() }
+        content.addView(button("Read from the Beam") { readFromBeam(quiet = false) })
+        applyCaps()
+    }
+
+    /** Shows only the settings this Beam's setup supports. */
+    private fun applyCaps() {
+        val caps = store.capabilities
+        sub.visible = caps.sub
+        rearsTv.visible = caps.surrounds
+        rearsMusic.visible = caps.surrounds
+        musicFullSwitch.visibility = if (caps.surrounds) View.VISIBLE else View.GONE
+        trueplaySwitch.visibility = if (caps.trueplay) View.VISIBLE else View.GONE
     }
 
     private fun buildSaveSection() {
@@ -330,7 +388,7 @@ class MainActivity : Activity() {
 
     private fun buildAssignSection() {
         heading("Rules for apps")
-        note("Open an app, play something, then come back here to choose its preset.")
+        note("Apps without a rule use Smart Auto. To pin an app to one preset, play something in it, then come back here.")
         assignBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(assignBox)
         rulesView = note("")
@@ -346,6 +404,45 @@ class MainActivity : Activity() {
         }
         content.addView(button("Check for updates now") { checkForUpdates(silent = false) })
         updateView = note("")
+        if (isTv) {
+            switch("Show a note on screen when the preset changes", store.showOnScreen) { on ->
+                store.showOnScreen = on
+            }
+            switch("Learn from presets I pick by hand", store.learnFromChoices) { on ->
+                store.learnFromChoices = on
+            }
+        }
+        learnedView = note("")
+        content.addView(button("Forget learned choices") { forgetLearned() })
+        updateLearned(if (isTv) store.learned.size else null)
+    }
+
+    private fun updateLearned(count: Int?) {
+        learnedView.text = when (count) {
+            null -> "Smart Auto learns on the Shield when you pick a preset by hand."
+            0 -> "Smart Auto hasn't learned any channels yet. Pick a preset by hand while something plays to teach it."
+            else -> "Smart Auto remembers your choice for $count channels or artists."
+        }
+    }
+
+    private fun forgetLearned() {
+        if (isTv) {
+            store.learned = emptyMap()
+            AutoService.instance?.reevaluate()
+            updateLearned(0)
+            toast("Forgot learned choices")
+            return
+        }
+        val host = store.shieldHost ?: run { toast("Connect to your Shield first"); return }
+        io.execute {
+            try {
+                ShieldApi(host).forgetLearned()
+                ui.post { updateLearned(0) }
+                toast("Forgot learned choices")
+            } catch (e: Exception) {
+                toast("Couldn't reach the Shield: ${e.message}")
+            }
+        }
     }
 
     // ---- Updates --------------------------------------------------------------------------
@@ -428,7 +525,7 @@ class MainActivity : Activity() {
     // ---- Presets and sound ----------------------------------------------------------------
 
     private fun rebuildPresetGrids() {
-        val cols = if (isTv) 5 else 2
+        val cols = if (isTv) 4 else 2
         presetGrid.removeAllViews()
         presetGrid.addView(grid(presets.map { p -> p.name to { applyPreset(p) } }, cols))
         presets.forEach { note(it.name + ": " + it.sound.describe(), presetGrid) }
@@ -436,29 +533,39 @@ class MainActivity : Activity() {
         saveGrid.addView(grid(presets.map { p -> p.name to { savePreset(p) } }, cols))
     }
 
-    private fun currentSound() = Sound(
-        bass = bassBar.progress - 10,
-        treble = trebleBar.progress - 10,
-        loudness = loudSwitch.isChecked,
-        speech = speechSwitch.isChecked,
-        night = nightSwitch.isChecked,
-    )
+    private fun currentSound(): Sound {
+        val caps = store.capabilities
+        return Sound(
+            bass = bass.value,
+            treble = treble.value,
+            loudness = loudSwitch.isChecked,
+            speech = speechSwitch.isChecked,
+            night = nightSwitch.isChecked,
+            sub = if (caps.sub) sub.value else null,
+            surroundTv = if (caps.surrounds) rearsTv.value else null,
+            surroundMusic = if (caps.surrounds) rearsMusic.value else null,
+            musicFull = if (caps.surrounds) musicFullSwitch.isChecked else null,
+            lipSync = lipSync.value,
+            trueplay = if (caps.trueplay) trueplaySwitch.isChecked else null,
+            maxVolume = maxVol.value.takeIf { it > 0 },
+        )
+    }
 
     private fun showSound(s: Sound) {
         suppressEvents = true
-        bassBar.progress = s.bass + 10
-        trebleBar.progress = s.treble + 10
+        bass.value = s.bass
+        treble.value = s.treble
         loudSwitch.isChecked = s.loudness
         speechSwitch.isChecked = s.speech
         nightSwitch.isChecked = s.night
+        s.sub?.let { sub.value = it }
+        s.surroundTv?.let { rearsTv.value = it }
+        s.surroundMusic?.let { rearsMusic.value = it }
+        s.musicFull?.let { musicFullSwitch.isChecked = it }
+        s.lipSync?.let { lipSync.value = it }
+        s.trueplay?.let { trueplaySwitch.isChecked = it }
+        maxVol.value = s.maxVolume ?: 0
         suppressEvents = false
-        updateLabels()
-    }
-
-    private fun updateLabels() {
-        fun signed(v: Int) = if (v > 0) "+$v" else "$v"
-        bassLabel.text = "Bass  " + signed(bassBar.progress - 10)
-        trebleLabel.text = "Treble  " + signed(trebleBar.progress - 10)
     }
 
     private fun scheduleSend() {
@@ -471,7 +578,7 @@ class MainActivity : Activity() {
         val sound = currentSound()
         io.execute {
             try {
-                SonosClient(ip).apply(sound)
+                SonosClient(ip).apply(sound, store.capabilities)?.let { toast(it) }
             } catch (e: Exception) {
                 toast("Couldn't reach the Beam: ${e.message}")
             }
@@ -482,7 +589,7 @@ class MainActivity : Activity() {
         val ip = store.beamIp ?: run { if (!quiet) toast("Find your Beam first"); return }
         io.execute {
             try {
-                val s = SonosClient(ip).read()
+                val s = SonosClient(ip).read(store.capabilities)
                 ui.post { showSound(s) }
             } catch (e: Exception) {
                 if (!quiet) toast("Couldn't reach the Beam: ${e.message}")
@@ -512,8 +619,8 @@ class MainActivity : Activity() {
         val ip = store.beamIp ?: run { toast("Find your Beam first"); return }
         io.execute {
             try {
-                SonosClient(ip).apply(p.sound)
-                toast("${p.name} applied")
+                val note = SonosClient(ip).apply(p.sound, store.capabilities)
+                toast("${p.name} applied" + (note?.let { ". $it" } ?: ""))
             } catch (e: Exception) {
                 toast("Couldn't reach the Beam: ${e.message}")
             }
@@ -553,10 +660,18 @@ class MainActivity : Activity() {
                     beamList.addView(button("$name  ·  $ip") {
                         store.beamIp = ip
                         store.beamName = name
-                        beamView.text = "$name at $ip"
+                        beamView.text = "$name at $ip. Checking for a Sub and rear speakers…"
                         beamList.removeAllViews()
-                        readFromBeam(quiet = true)
-                        AutoService.instance?.reevaluate()
+                        io.execute {
+                            val caps = runCatching { SonosClient(ip).capabilities() }.getOrNull()
+                            if (caps != null) store.capabilities = caps
+                            ui.post {
+                                beamView.text = "$name at $ip" + describeCaps(store.capabilities)
+                                applyCaps()
+                                readFromBeam(quiet = true)
+                            }
+                            AutoService.instance?.reevaluate()
+                        }
                     })
                 }
             }
@@ -607,13 +722,28 @@ class MainActivity : Activity() {
         else -> presets.firstOrNull { it.id == id }?.name ?: id
     }
 
-    private fun describe(app: String?, title: String?, wanted: String?, reason: String,
-                         applied: String?, manual: Boolean, error: String?): String = buildString {
+    private fun describeCaps(c: Capabilities): String {
+        val extras = listOfNotNull(
+            if (c.sub) "Sub" else null,
+            if (c.surrounds) "rear speakers" else null,
+            if (c.trueplay) "Trueplay tuning" else null,
+        )
+        return if (extras.isEmpty()) "" else " (with " + extras.joinToString(", ") + ")"
+    }
+
+    private fun describe(app: String?, title: String?, artist: String?, format: String?, wanted: String?,
+                         reason: String, confidence: Int, applied: String?, manual: Boolean,
+                         note: String?, error: String?): String = buildString {
         append("Playing: ").append(label(app))
         if (!title.isNullOrBlank()) append(" · \"").append(title).append("\"")
-        append("\nBest fit: ").append(presetName(wanted)).append(" (").append(reason).append(")")
+        if (!artist.isNullOrBlank()) append(" · ").append(artist)
+        if (!format.isNullOrBlank()) append("\nBeam input: ").append(format)
+        append("\nBest fit: ").append(presetName(wanted)).append(" (").append(reason)
+        if (wanted != null && reason.startsWith("Smart Auto")) append(", ").append(confidence).append("% sure")
+        append(")")
         append("\nLast applied: ").append(presetName(applied))
         if (manual) append(" (picked by hand, held until the content changes)")
+        if (!note.isNullOrBlank()) append("\n").append(note)
         if (!error.isNullOrBlank()) append("\nProblem: ").append(error)
     }
 
@@ -626,7 +756,8 @@ class MainActivity : Activity() {
                 return
             }
             val s = AutoService.status
-            statusView.text = describe(s.app, s.title, s.wanted, s.reason, s.applied, s.manual, s.error)
+            statusView.text = describe(s.app, s.title, s.artist, s.format, s.wanted, s.reason, s.confidence,
+                s.applied, s.manual, s.note, s.error)
             if (s.recentApp != assignedFor) drawAssign(s.recentApp)
             return
         }
@@ -648,9 +779,17 @@ class MainActivity : Activity() {
 
     private fun showRemoteStatus(o: JSONObject) {
         statusView.text = describe(
-            o.str("app"), o.str("title"), o.str("wanted"), o.optString("reason"),
-            o.str("applied"), o.optBoolean("manual"), o.str("error"),
+            o.str("app"), o.str("title"), o.str("artist"), o.str("format"), o.str("wanted"),
+            o.optString("reason"), o.optInt("confidence"), o.str("applied"), o.optBoolean("manual"),
+            o.str("note"), o.str("error"),
         )
+        updateLearned(o.optInt("learned"))
+        o.optJSONObject("caps")?.let { Capabilities.fromJson(it) }?.let { caps ->
+            if (caps != store.capabilities) {
+                store.capabilities = caps
+                applyCaps()
+            }
+        }
         suppressEvents = true
         autoSwitch.isChecked = o.optBoolean("auto", true)
         suppressEvents = false
@@ -705,23 +844,23 @@ class MainActivity : Activity() {
         } else {
             val current = store.rules[pkg]
             val currentText = when (current) {
-                null -> "no rule yet"
-                Rule.TITLE -> "decide from the video title"
+                null -> "Smart Auto"
+                Rule.SMART, Rule.TITLE -> "Smart Auto"
                 Rule.IGNORE -> "leave the Beam alone"
                 else -> presetName(current)
             }
             note("Last app used: ${label(pkg)}. Now: $currentText.", box).setTextColor(ink)
             val choices = presets.map { p -> p.name to { setRule(pkg, p.id) } } +
                 listOf(
-                    "Use video title" to { setRule(pkg, Rule.TITLE) },
+                    "Smart Auto" to { setRule(pkg, Rule.SMART) },
                     "Leave alone" to { setRule(pkg, Rule.IGNORE) },
-                    "Remove rule" to { setRule(pkg, null) },
+                    "Reset to default" to { setRule(pkg, null) },
                 )
             box.addView(grid(choices, 4))
         }
         rulesView?.text = "All rules:\n" + store.rules.entries.sortedBy { label(it.key) }.joinToString("\n") { (k, v) ->
             val what = when (v) {
-                Rule.TITLE -> "video title"
+                Rule.SMART, Rule.TITLE -> "Smart Auto"
                 Rule.IGNORE -> "leave alone"
                 else -> presetName(v)
             }

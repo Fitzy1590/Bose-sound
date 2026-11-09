@@ -11,30 +11,32 @@ import java.net.SocketTimeoutException
 import java.net.URL
 
 /**
- * Talks to a Sonos speaker over the home network using the same local UPnP
- * commands the open-source SoCo project uses. No Sonos account or cloud needed.
+ * Talks to a Sonos speaker over the home network using the local UPnP commands
+ * documented by the SoCo project. No Sonos account or cloud needed.
  */
 class SonosClient(private val ip: String) {
 
-    private fun soap(action: String, vararg args: Pair<String, Any>): String {
-        val service = "urn:schemas-upnp-org:service:RenderingControl:1"
+    private val rendering = "RenderingControl" to "/MediaRenderer/RenderingControl/Control"
+    private val device = "DeviceProperties" to "/DeviceProperties/Control"
+
+    private fun soap(service: Pair<String, String>, action: String, vararg args: Pair<String, Any>): String {
+        val urn = "urn:schemas-upnp-org:service:${service.first}:1"
         val body = buildString {
             append("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
             append("<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" ")
             append("s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body>")
-            append("<u:$action xmlns:u=\"$service\">")
-            append("<InstanceID>0</InstanceID>")
+            append("<u:$action xmlns:u=\"$urn\">")
             args.forEach { (k, v) -> append("<$k>$v</$k>") }
             append("</u:$action></s:Body></s:Envelope>")
         }
-        val conn = URL("http://$ip:1400/MediaRenderer/RenderingControl/Control").openConnection() as HttpURLConnection
+        val conn = URL("http://$ip:1400${service.second}").openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
             conn.doOutput = true
             conn.connectTimeout = 3000
             conn.readTimeout = 4000
             conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
-            conn.setRequestProperty("SOAPACTION", "\"$service#$action\"")
+            conn.setRequestProperty("SOAPACTION", "\"$urn#$action\"")
             conn.outputStream.use { it.write(body.toByteArray()) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -46,25 +48,93 @@ class SonosClient(private val ip: String) {
         }
     }
 
+    private fun rc(action: String, vararg args: Pair<String, Any>) =
+        soap(rendering, action, "InstanceID" to 0, *args)
+
     private fun tag(xml: String, name: String): String? =
         Regex("<$name>([^<]*)</$name>").find(xml)?.groupValues?.get(1)
 
-    fun read(): Sound {
-        val bass = tag(soap("GetBass"), "CurrentBass")?.toIntOrNull() ?: 0
-        val treble = tag(soap("GetTreble"), "CurrentTreble")?.toIntOrNull() ?: 0
-        val loud = tag(soap("GetLoudness", "Channel" to "Master"), "CurrentLoudness") == "1"
-        val speech = tag(soap("GetEQ", "EQType" to "DialogLevel"), "CurrentValue") == "1"
-        val night = tag(soap("GetEQ", "EQType" to "NightMode"), "CurrentValue") == "1"
-        return Sound(bass, treble, loud, speech, night)
+    private fun getEq(type: String): Int? =
+        runCatching { tag(rc("GetEQ", "EQType" to type), "CurrentValue")?.toIntOrNull() }.getOrNull()
+
+    private fun setEq(type: String, value: Int) = rc("SetEQ", "EQType" to type, "DesiredValue" to value)
+
+    /** Works out which optional settings this Beam supports. */
+    fun capabilities(): Capabilities {
+        val sub = getEq("SubEnable") != null && getEq("SubGain") != null
+        val rears = getEq("SurroundEnable") != null && getEq("SurroundLevel") != null
+        val tp = runCatching {
+            tag(rc("GetRoomCalibrationStatus"), "RoomCalibrationAvailable") == "1"
+        }.getOrDefault(false)
+        return Capabilities(sub = sub, surrounds = rears, trueplay = tp)
     }
 
-    fun apply(s: Sound) {
-        soap("SetBass", "DesiredBass" to s.bass.coerceIn(-10, 10))
-        soap("SetTreble", "DesiredTreble" to s.treble.coerceIn(-10, 10))
-        soap("SetLoudness", "Channel" to "Master", "DesiredLoudness" to if (s.loudness) 1 else 0)
-        soap("SetEQ", "EQType" to "DialogLevel", "DesiredValue" to if (s.speech) 1 else 0)
-        soap("SetEQ", "EQType" to "NightMode", "DesiredValue" to if (s.night) 1 else 0)
+    fun read(caps: Capabilities): Sound {
+        val bass = tag(rc("GetBass"), "CurrentBass")?.toIntOrNull() ?: 0
+        val treble = tag(rc("GetTreble"), "CurrentTreble")?.toIntOrNull() ?: 0
+        val loud = tag(rc("GetLoudness", "Channel" to "Master"), "CurrentLoudness") == "1"
+        return Sound(
+            bass = bass,
+            treble = treble,
+            loudness = loud,
+            speech = getEq("DialogLevel") == 1,
+            night = getEq("NightMode") == 1,
+            sub = if (caps.sub) getEq("SubGain") else null,
+            surroundTv = if (caps.surrounds) getEq("SurroundLevel") else null,
+            surroundMusic = if (caps.surrounds) getEq("MusicSurroundLevel") else null,
+            musicFull = if (caps.surrounds) getEq("SurroundMode")?.let { it == 1 } else null,
+            lipSync = getEq("AudioDelay"),
+            trueplay = if (caps.trueplay) runCatching {
+                tag(rc("GetRoomCalibrationStatus"), "RoomCalibrationEnabled") == "1"
+            }.getOrNull() else null,
+            maxVolume = null,
+        )
     }
+
+    /**
+     * Applies a sound. The five core settings must succeed; optional ones are
+     * skipped if unsupported. Returns a note about anything that was skipped.
+     */
+    fun apply(s: Sound, caps: Capabilities): String? {
+        rc("SetBass", "DesiredBass" to s.bass.coerceIn(-10, 10))
+        rc("SetTreble", "DesiredTreble" to s.treble.coerceIn(-10, 10))
+        rc("SetLoudness", "Channel" to "Master", "DesiredLoudness" to if (s.loudness) 1 else 0)
+        setEq("DialogLevel", if (s.speech) 1 else 0)
+        setEq("NightMode", if (s.night) 1 else 0)
+
+        val skipped = mutableListOf<String>()
+        fun optional(name: String, block: () -> Unit) {
+            try { block() } catch (e: Exception) { skipped += name }
+        }
+        if (caps.sub) s.sub?.let { v -> optional("sub level") { setEq("SubGain", v.coerceIn(-15, 15)) } }
+        if (caps.surrounds) {
+            s.surroundTv?.let { v -> optional("rear level") { setEq("SurroundLevel", v.coerceIn(-15, 15)) } }
+            s.surroundMusic?.let { v -> optional("music rear level") { setEq("MusicSurroundLevel", v.coerceIn(-15, 15)) } }
+            s.musicFull?.let { v -> optional("music rear mode") { setEq("SurroundMode", if (v) 1 else 0) } }
+        }
+        s.lipSync?.let { v -> optional("lip sync") { setEq("AudioDelay", v.coerceIn(0, 5)) } }
+        if (caps.trueplay) s.trueplay?.let { v ->
+            optional("Trueplay") { rc("SetRoomCalibrationStatus", "RoomCalibrationEnabled" to if (v) 1 else 0) }
+        }
+        s.maxVolume?.let { cap -> optional("volume cap") { capVolume(cap) } }
+        return if (skipped.isEmpty()) null else "Skipped: " + skipped.joinToString(", ")
+    }
+
+    fun volume(): Int? =
+        runCatching { tag(rc("GetVolume", "Channel" to "Master"), "CurrentVolume")?.toIntOrNull() }.getOrNull()
+
+    /** Turns the volume down to [cap] if it's above it. Returns true if it changed. */
+    fun capVolume(cap: Int): Boolean {
+        val now = volume() ?: return false
+        if (now <= cap) return false
+        rc("SetVolume", "Channel" to "Master", "DesiredVolume" to cap.coerceIn(0, 100))
+        return true
+    }
+
+    /** The format arriving over HDMI ARC, e.g. "Dolby Atmos (DD+)" or "PCM 2.0", or null. */
+    fun inputFormat(): String? = runCatching {
+        tag(soap(device, "GetZoneInfo"), "HTAudioIn")?.toLongOrNull()?.let { describeFormat(it) }
+    }.getOrNull()
 
     /** "Living Room (Sonos Beam)" or null if this isn't a Sonos speaker. */
     fun describe(): String? {
@@ -84,6 +154,20 @@ class SonosClient(private val ip: String) {
     }
 
     companion object {
+        /** HTAudioIn codes, from SoCo's AUDIO_INPUT_FORMATS table. */
+        private val FORMATS = mapOf(
+            0L to "No input connected", 2L to "Stereo", 7L to "Dolby 2.0", 18L to "Dolby 5.1",
+            21L to "No input", 22L to "No audio",
+            59L to "Dolby Atmos (DD+)", 61L to "Dolby Atmos (TrueHD)", 63L to "Dolby Atmos (MAT 2.0)",
+            33554434L to "PCM 2.0", 33554454L to "PCM 2.0 no audio", 33554488L to "Dolby 2.0",
+            33554490L to "Dolby Digital Plus 2.0", 33554492L to "Dolby TrueHD 2.0",
+            33554494L to "Dolby Multichannel PCM 2.0", 84934658L to "Multichannel PCM 5.1",
+            84934713L to "Dolby 5.1", 84934714L to "Dolby Digital Plus 5.1",
+            84934716L to "Dolby TrueHD 5.1", 84934718L to "Dolby Multichannel PCM 5.1",
+        )
+
+        fun describeFormat(code: Long): String = FORMATS[code] ?: "Unknown format ($code)"
+
         /** Finds Sonos speakers on the local network. Blocks for about 3 seconds. */
         fun discover(context: Context): List<Pair<String, String>> {
             val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager

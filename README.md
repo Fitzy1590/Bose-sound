@@ -9,36 +9,54 @@ on a phone.
 
 ## What it does
 
-- **Picks a preset from the app that's playing.** YouTube Music and Spotify get *Music*;
-  Netflix, Plex, Disney+, Prime Video and Kodi get *Movie*; DAZN gets *Live sport*. You can
-  assign any other app from the Shield screen.
-- **Reads YouTube video titles.** Words like *vs*, *highlights* or *NRL* mean *Live sport*;
-  *official video* or *lyrics* mean *Music*; *podcast* or *interview* mean *Podcast / voice*.
-  Titles with no keyword get *Podcast / voice*.
-- **Turns on Speech Enhancement for talk** and turns it off for music.
-- **Uses the Late night preset on a schedule** (22:00 to 07:00 by default). It turns on Night
-  Sound and Speech Enhancement.
-- **Phone remote.** Preset buttons, bass and treble sliders, Loudness, Speech Enhancement and
-  Night Sound switches, and an Auto on/off switch. A preset you pick by hand stays until
-  something different starts playing.
+- **Smart Auto** picks a preset for whatever is playing by scoring every clue the Shield and Beam give:
 
-The Beam only offers bass and treble (−10 to +10), Loudness, Speech Enhancement and Night
-Sound over the network, so every preset is a mix of those. Edit them in the app by setting
-the sound, then tapping **Save the sound above as…**.
+  | Clue | Points |
+  |---|---|
+  | You picked a preset by hand for this channel or artist before | always wins |
+  | Title keywords (sport, news, music, talk, gaming, film), up to 2 per kind | 4 each |
+  | Genre metadata (Plex, Kodi, music apps) | 5 |
+  | App category (game, music, news, video) | 1–6 |
+  | Beam input format: Atmos favours Movie, 5.1 favours Movie/Sport, stereo favours Music/Voice | 1–3 |
+  | Length: under 8 min favours Music, over 75 min favours Movie | 1–2 |
+  | Track has artist and album | 2 |
 
-| Preset | Bass | Treble | Loudness | Speech | Night |
-|---|---|---|---|---|---|
-| Movie | +2 | 0 | on | off | off |
-| Live sport | +1 | +1 | on | on | off |
-| Music | +3 | +1 | on | off | off |
-| Podcast / voice | −2 | +2 | off | on | off |
-| Late night | −3 | +1 | off | on | on |
+  Fewer than 3 points changes nothing. The status shows the reasons and how sure it is.
+- **App rules** still win when set: pin an app to a preset, Smart Auto, or "leave alone". Netflix,
+  Disney+ and Prime Video default to Movie, Spotify and YouTube Music to Music, DAZN to Live sport,
+  GeForce NOW to Gaming. YouTube, Plex, Kodi and unknown apps use Smart Auto.
+- **Learns from you.** Pick a preset by hand while something plays and it's remembered for that
+  YouTube channel or artist (up to 400). Turn off or clear under Settings.
+- **Late night schedule** (22:00–07:00 by default) with a volume cap.
+- **On-screen note** on the Shield when the preset changes.
+- **Phone remote** with every setting, the Auto switch and live status.
+
+## Presets
+
+Every setting a Beam Gen 2 accepts over the network (from SoCo's API): bass and treble (−10 to +10),
+Loudness, Speech Enhancement, Night Sound, lip-sync delay (0–5), Trueplay on/off (if the Beam has
+been tuned), a volume cap, and — only when paired — Sub level and rear-speaker TV and music levels
+(−15 to +15) and music rear mode. The Beam has no multi-band graphic EQ; these are all the controls
+Sonos exposes.
+
+| Preset | Bass | Treble | Loud | Speech | Night | Sub | Rears | Other |
+|---|---|---|---|---|---|---|---|---|
+| Movie | +2 | 0 | on | off | off | +2 | +2 | |
+| Live sport | +1 | +2 | on | on | off | 0 | +4 | crowd from the rears |
+| Music | +3 | +1 | on | off | off | +1 | music 0 | rears full |
+| Podcast / voice | −2 | +2 | off | on | off | −4 | −4 | |
+| News / talk TV | −3 | +3 | off | on | on | −6 | −6 | Night Sound evens out ads |
+| Gaming | +2 | +1 | on | off | off | +2 | +3 | lip sync 0 |
+| Late night | −3 | +1 | off | on | on | −8 | −6 | volume cap 30 |
+
+All presets keep Trueplay on. Set the sound in the app, then **Save the sound above as…** to change one.
 
 ## How it works
 
 - **Talking to the Beam:** Sonos speakers accept local UPnP commands on port 1400 (the same
   ones the open-source [SoCo](https://github.com/SoCo/SoCo) library uses). No Sonos account,
   cloud or hub is involved. The app finds the Beam with an SSDP search.
+- **Input format:** `DeviceProperties#GetZoneInfo` → `HTAudioIn`, decoded with SoCo's table.
 - **Knowing what's playing:** on the Shield, the app runs as a *notification listener*. That
   permission lets Android keep it running in the background and lets it read the active
   media session: which app is playing and the title. *Usage access* is an optional fallback

@@ -46,6 +46,7 @@ class ShieldApi(private val host: String) {
     fun status(): JSONObject = JSONObject(request("GET", "/status"))
     fun setAuto(on: Boolean): JSONObject = JSONObject(request("POST", "/auto?on=" + if (on) "1" else "0"))
     fun apply(presetId: String): JSONObject = JSONObject(request("POST", "/apply?preset=$presetId"))
+    fun forgetLearned(): JSONObject = JSONObject(request("DELETE", "/learned"))
     fun presets(): List<Preset> = Preset.listFromJson(request("GET", "/presets"))
     fun savePresets(list: List<Preset>): List<Preset> =
         Preset.listFromJson(request("POST", "/presets", Preset.listToJson(list)))
