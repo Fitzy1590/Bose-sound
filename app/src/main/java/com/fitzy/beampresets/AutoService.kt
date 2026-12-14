@@ -78,10 +78,18 @@ class AutoService : NotificationListenerService() {
     private var recentApp: String? = null
     private var lastPlaying: Playing? = null
     private var capsChecked = false
+    private val polling = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val tick = object : Runnable {
         override fun run() {
-            worker.execute { runCatching { poll() }.onFailure { status = status.copy(error = it.message) } }
+            // Skip if the last poll is still running (e.g. Beam offline, 3 s timeouts) so work can't pile up.
+            if (polling.compareAndSet(false, true)) worker.execute {
+                try {
+                    runCatching { poll() }.onFailure { status = status.copy(error = it.message) }
+                } finally {
+                    polling.set(false)
+                }
+            }
             main.postDelayed(this, TICK_MS)
         }
     }
@@ -353,7 +361,7 @@ class AutoService : NotificationListenerService() {
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
                 if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                    length = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                    length = line.substringAfter(":").trim().toIntOrNull()?.coerceIn(0, 262_144) ?: 0 // cap body size: server is unauthenticated
                 }
             }
             val body = if (length > 0) {
