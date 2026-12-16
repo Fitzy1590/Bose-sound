@@ -33,9 +33,7 @@ jobs:
                 '{versionCode: $code, versionName: $name, apk: "BeamPresets.apk", notes: $notes}' > version.json
           cat version.json
 
-      # TEMPORARY: remove continue-on-error once Actions artifact storage is available again.
       - uses: actions/upload-artifact@v4
-        continue-on-error: true
         with:
           name: BeamPresets-apk
           path: |
