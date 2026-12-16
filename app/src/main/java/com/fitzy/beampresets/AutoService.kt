@@ -146,9 +146,9 @@ class AutoService : NotificationListenerService() {
         if (now < eventsRetryAt) return
         val local = SonosEvents.localIp(ip)
         val fresh = SonosEvents(ip)
+        eventsIp = ip // set first: the Beam sends its initial state right after the SUBSCRIBE reply
         if (local != null && fresh.subscribe("http://$local:$PORT${SonosEvents.CALLBACK_PATH}")) {
             events = fresh
-            eventsIp = ip
         } else {
             eventsRetryAt = now + 30_000
         }
