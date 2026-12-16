@@ -80,6 +80,13 @@ class AutoService : NotificationListenerService() {
     private var capsChecked = false
     private val polling = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    // UPnP event subscription: the Beam tells us when something changes it, instead of us polling.
+    private var events: SonosEvents? = null
+    @Volatile private var eventsIp: String? = null
+    private var eventsRetryAt = 0L
+    @Volatile private var ignoreEventsUntil = 0L // our own changes echo back; don't treat them as outside edits
+    @Volatile private var live: Map<String, String> = emptyMap()
+
     private val tick = object : Runnable {
         override fun run() {
             // Skip if the last poll is still running (e.g. Beam offline, 3 s timeouts) so work can't pile up.
@@ -120,7 +127,50 @@ class AutoService : NotificationListenerService() {
         server = null
         nsdListener?.let { l -> runCatching { nsd?.unregisterService(l) } }
         nsdListener = null
+        events?.let { e -> events = null; Thread { e.unsubscribe() }.start() }
         if (instance === this) instance = null
+    }
+
+    // ---- Beam change events ------------------------------------------------------------------
+
+    /** Keeps one live RenderingControl subscription for the saved Beam. Call on [worker]. */
+    private fun ensureEvents(ip: String) {
+        val now = System.currentTimeMillis()
+        val current = events
+        if (current != null && eventsIp == ip) {
+            if (now >= current.renewAt && !current.renew()) { events = null; eventsRetryAt = 0L }
+            return
+        }
+        current?.unsubscribe()
+        events = null
+        if (now < eventsRetryAt) return
+        val local = SonosEvents.localIp(ip)
+        val fresh = SonosEvents(ip)
+        if (local != null && fresh.subscribe("http://$local:$PORT${SonosEvents.CALLBACK_PATH}")) {
+            events = fresh
+            eventsIp = ip
+        } else {
+            eventsRetryAt = now + 30_000
+        }
+    }
+
+    /** A NOTIFY from the Beam. If it disagrees with the preset we applied, someone changed it by hand: hold off. */
+    private fun onBeamEvent(body: String) {
+        val change = SonosEvents.parse(body)
+        if (change.isEmpty()) return
+        live = live + change
+        val applied = lastApplied?.let { store.preset(it) }?.sound ?: return
+        if (System.currentTimeMillis() < ignoreEventsUntil) return
+        fun on(k: String) = change[k]?.let { it == "1" }
+        val outside = change["Bass"]?.toIntOrNull()?.let { it != applied.bass } == true ||
+            change["Treble"]?.toIntOrNull()?.let { it != applied.treble } == true ||
+            on("Loudness")?.let { it != applied.loudness } == true ||
+            on("DialogLevel")?.let { it != applied.speech } == true ||
+            on("NightMode")?.let { it != applied.night } == true
+        if (outside) {
+            manualOverride = true
+            status = status.copy(manual = true, note = "Changed outside the app", updatedAt = System.currentTimeMillis())
+        }
     }
 
     // ---- Working out what's playing -------------------------------------------------------
@@ -200,6 +250,7 @@ class AutoService : NotificationListenerService() {
             runCatching { store.capabilities = SonosClient(ip).capabilities() }
             capsChecked = true
         }
+        if (ip != null) ensureEvents(ip)
         val format = ip?.let { SonosClient(it).inputFormat() }
         val (now, isPlaying) = nowPlaying(format)
         lastPlaying = now.takeIf { isPlaying }
@@ -252,7 +303,9 @@ class AutoService : NotificationListenerService() {
             status = status.copy(error = it)
         }
         return try {
+            ignoreEventsUntil = System.currentTimeMillis() + 15_000
             val note = SonosClient(ip).apply(preset.sound, store.capabilities)
+            ignoreEventsUntil = System.currentTimeMillis() + 4_000
             lastApplied = id
             if (manual) manualOverride = true
             status = status.copy(applied = id, manual = manualOverride, note = note, error = null,
@@ -349,6 +402,7 @@ class AutoService : NotificationListenerService() {
             .put("auto", store.autoEnabled)
             .put("beamIp", store.beamIp ?: JSONObject.NULL)
             .put("beamName", store.beamName ?: JSONObject.NULL)
+            .put("live", JSONObject(live))
     }
 
     private fun handle(client: Socket) {
@@ -384,7 +438,7 @@ class AutoService : NotificationListenerService() {
             }
 
             val (code, payload) = try {
-                route(method, path, query, body)
+                route(method, path, query, body, sock.inetAddress?.hostAddress)
             } catch (e: Exception) {
                 400 to JSONObject().put("error", e.message ?: "Bad request").toString()
             }
@@ -398,8 +452,13 @@ class AutoService : NotificationListenerService() {
         }
     }
 
-    private fun route(method: String, path: String, q: Map<String, String>, body: String): Pair<Int, String> {
+    private fun route(method: String, path: String, q: Map<String, String>, body: String, remote: String?): Pair<Int, String> {
         return when {
+            // Only the saved Beam may send events; anyone else on the LAN is ignored.
+            method == "NOTIFY" && path == SonosEvents.CALLBACK_PATH -> {
+                if (remote != null && remote == eventsIp) worker.execute { runCatching { onBeamEvent(body) } }
+                200 to ""
+            }
             path == "/status" -> 200 to statusJson().toString()
             path == "/presets" && method == "GET" -> 200 to Preset.listToJson(store.presets)
             path == "/presets" && method == "POST" -> {
