@@ -42,6 +42,12 @@ jobs:
 
       # Keeps one always-current download link for sideloading:
       # https://github.com/<owner>/<repo>/releases/download/latest/BeamPresets.apk
+      # softprops reuses the old tag and release date; recreate so the page shows this commit.
+      - name: Drop old "latest" release and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete latest --cleanup-tag --yes || true
+
       - name: Publish "latest" release
         uses: softprops/action-gh-release@v2
         with:
