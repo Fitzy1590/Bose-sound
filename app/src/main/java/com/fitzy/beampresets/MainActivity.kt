@@ -32,10 +32,10 @@ import java.util.concurrent.Executors
  */
 class MainActivity : Activity() {
 
-    private val bg = 0xFF101418.toInt()
+    private val bg = 0xFF0B0E14.toInt()
     private val ink = 0xFFE7EAF1.toInt()
     private val muted = 0xFF98A1B3.toInt()
-    private val accent = 0xFFF0A43C.toInt()
+    private val accent = 0xFF00F2FE.toInt()
 
     private val ui = Handler(Looper.getMainLooper())
     private val io = Executors.newCachedThreadPool()
@@ -74,6 +74,7 @@ class MainActivity : Activity() {
 
     private lateinit var updateView: TextView
     private var updateBusy = false
+    private var resumedBefore = false
 
     private var presets: List<Preset> = emptyList()
     private var suppressEvents = false
@@ -127,6 +128,9 @@ class MainActivity : Activity() {
         super.onResume()
         updatePermissions()
         ui.post(refresher)
+        // Pick up changes made in the Sonos app or on the speaker while this screen was away.
+        if (resumedBefore && store.beamIp != null) readFromBeam(quiet = true)
+        resumedBefore = true
     }
 
     override fun onPause() {
@@ -158,7 +162,10 @@ class MainActivity : Activity() {
     private fun button(label: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label
         isAllCaps = false
+        minHeight = dp(48) // 44dp+ touch target on the 8dp grid
         setOnClickListener { onClick() }
+        // Remote focus: scale only (hardware-accelerated, no relayout).
+        setOnFocusChangeListener { v, focused -> v.animate().scaleX(if (focused) 1.05f else 1f).scaleY(if (focused) 1.05f else 1f).setDuration(120).start() }
     }
 
     private fun grid(items: List<Pair<String, () -> Unit>>, columns: Int): LinearLayout {
@@ -592,6 +599,7 @@ class MainActivity : Activity() {
                 val s = SonosClient(ip).read(store.capabilities)
                 ui.post { showSound(s) }
             } catch (e: Exception) {
+                if (SonosClient.relocate(this, store) != null) { readFromBeam(quiet); return@execute }
                 if (!quiet) toast("Couldn't reach the Beam: ${e.message}")
             }
         }
@@ -622,6 +630,7 @@ class MainActivity : Activity() {
                 val note = SonosClient(ip).apply(p.sound, store.capabilities)
                 toast("${p.name} applied" + (note?.let { ". $it" } ?: ""))
             } catch (e: Exception) {
+                if (SonosClient.relocate(this, store) != null) { applyDirect(p); return@execute }
                 toast("Couldn't reach the Beam: ${e.message}")
             }
         }
