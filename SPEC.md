@@ -41,7 +41,7 @@ Requested 4 presets map onto existing ones: Balanced Cinema = Movie + Speech on;
 | A13 | Debug keystore with default password is committed and used for updates; anyone can sign an APK that installs over this app. Updater trusts GitHub `latest` release over HTTPS | `app/debug.keystore`, `app/build.gradle.kts:21-27`, `Updater.kt:19` | ESTABLISHED | Accepted by owner (README); consider a private key in CI secrets |
 | A14 | `usesCleartextTraffic=true` is required for Sonos `http://ip:1400`; `QUERY_ALL_PACKAGES` and `REQUEST_INSTALL_PACKAGES` declared for sideload use | `AndroidManifest.xml` | ESTABLISHED | document only |
 | A15 | No `NetworkCallback`; no reaction to Wi-Fi change; discovery sockets not bound to the Wi-Fi `Network` | grep `ConnectivityManager` empty | ESTABLISHED / PLAUSIBLE | Next step |
-| A16 | Zero tests; `./gradlew check` has nothing to run beyond lint | no `src/test` | ESTABLISHED | add pure-JVM tests for `Classifier`, `describeFormat`, `tag()` |
+| A16 | Zero tests; added JVM tests for `Classifier` and `SonosClient.describeFormat/isSoundbar` | `app/src/test` | ESTABLISHED | **Fixed** (run by `./gradlew testDebugUnitTest`; not yet wired into CI, workflow edits are denied by settings) |
 
 ## 4. Target subsystems (not built; see FEATURE_PROGRESS.md)
 1. **Discovery cache:** keep `beamIp`/`beamName` in `Store` (exists). Add household id from `GetHouseholdID` if useful; Room is optional: `Store` prefs JSON is enough for one speaker. Re-discover only after a failed call.

@@ -4,7 +4,7 @@ Android app (Kotlin, no Compose, no Room, no OkHttp). One APK: Shield (leanback)
 ## Commands
 - Verify: `./gradlew check --offline 2>&1 | head -50`
 - Build: `./gradlew assembleDebug --offline 2>&1 | head -50` (CI: `.github/workflows/build.yml`)
-- Needs JDK 17 + Android SDK 35. No unit tests exist yet.
+- Needs JDK 17 + Android SDK 35. Unit tests: `./gradlew testDebugUnitTest`. See ARCHITECTURE.md.
 
 ## Layout (app/src/main/java/com/fitzy/beampresets)
 - `SonosClient.kt` SOAP + SSDP. `AutoService.kt` NotificationListener, 4 s poll, :8095 HTTP server, NSD.
