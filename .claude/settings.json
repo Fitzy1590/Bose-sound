@@ -1,0 +1,14 @@
+{
+  "outputStyle": "concise",
+  "permissions": {
+    "deny": [
+      "Read(node_modules/**)",
+      "Read(build/**)",
+      "Read(*.lock)",
+      "Read(./.env*)",
+      "Read(*.jks)",
+      "Read(*.p12)",
+      "Edit(.github/workflows/**)"
+    ]
+  }
+}
