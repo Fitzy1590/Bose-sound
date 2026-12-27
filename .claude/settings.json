@@ -1,0 +1,31 @@
+{
+  "outputStyle": "concise",
+  "permissions": {
+    "deny": [
+      "Read(node_modules/**)",
+      "Read(build/**)",
+      "Read(*.lock)",
+      "Read(./.env*)",
+      "Read(*.jks)",
+      "Read(*.p12)",
+      "Edit(.github/workflows/**)",
+      "Read(**/*.env*)",
+      "Read(**/*.lock)",
+      "Read(Library/**)",
+      "Read(Temp/**)",
+      "Read(**/*.keystore)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x ./gradlew ] && ./gradlew testDebugUnitTest --offline -q 2>&1 | tail -30 || true"
+          }
+        ]
+      }
+    ]
+  }
+}
