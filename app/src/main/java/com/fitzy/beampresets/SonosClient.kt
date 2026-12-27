@@ -213,6 +213,25 @@ class SonosClient(private val ip: String) {
                 .sortedByDescending { (_, name) -> isSoundbar(name) }
         }
 
+        @Volatile private var lastRelocate = 0L
+
+        /**
+         * After a failed call: looks for the saved Beam by name and saves its new IP (DHCP change).
+         * Returns the new IP, or null if nothing changed, not found, or tried in the last 30 s.
+         * Blocks about 2 seconds, so call off the main thread.
+         */
+        fun relocate(context: Context, store: Store): String? {
+            val now = System.currentTimeMillis()
+            if (now - lastRelocate < 30_000) return null
+            lastRelocate = now
+            val name = store.beamName ?: return null
+            val ip = runCatching { discover(context) }.getOrDefault(emptyList())
+                .firstOrNull { it.second == name }?.first ?: return null
+            if (ip == store.beamIp) return null
+            store.beamIp = ip
+            return ip
+        }
+
         fun isSoundbar(name: String): Boolean =
             listOf("Beam", "Arc", "Ray", "Playbar", "Playbase").any { name.contains(it, ignoreCase = true) }
     }

@@ -316,6 +316,7 @@ class AutoService : NotificationListenerService() {
                 updatedAt = System.currentTimeMillis())
             null
         } catch (e: Exception) {
+            if (SonosClient.relocate(this, store) != null) return applyNow(id, manual)
             val msg = "Couldn't reach the Beam at $ip: ${e.message}"
             status = status.copy(error = msg)
             msg
