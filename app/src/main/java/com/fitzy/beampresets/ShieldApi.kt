@@ -55,7 +55,7 @@ class ShieldApi(private val host: String) {
         /** Looks for the Shield on the home network. Blocks for up to [timeoutMs]. Returns its address or null. */
         @Suppress("DEPRECATION")
         fun discover(context: Context, timeoutMs: Long = 6000): String? {
-            val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return null
+            val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return scanForShield(context)
             val done = CountDownLatch(1)
             val found = AtomicReference<String?>(null)
             val resolving = AtomicBoolean(false)
@@ -79,7 +79,7 @@ class ShieldApi(private val host: String) {
                     })
                 }
             }
-            return try {
+            val viaNsd = try {
                 nsd.discoverServices(AutoService.NSD_TYPE, NsdManager.PROTOCOL_DNS_SD, discovery)
                 done.await(timeoutMs, TimeUnit.MILLISECONDS)
                 found.get()
@@ -88,6 +88,20 @@ class ShieldApi(private val host: String) {
             } finally {
                 runCatching { nsd.stopServiceDiscovery(discovery) }
             }
+            return viaNsd ?: scanForShield(context) // mDNS blocked or missed: probe the Wi-Fi /24 directly
         }
+
+        private fun scanForShield(context: Context): String? = LanScan.scan(context) { host, net ->
+            val conn = net.openConnection(URL("http://$host:${AutoService.PORT}/status")) as HttpURLConnection
+            try {
+                conn.connectTimeout = 400
+                conn.readTimeout = 1500
+                host.takeIf {
+                    conn.responseCode in 200..299 && conn.inputStream.bufferedReader().use { r -> r.readText() }.contains("\"playing\"")
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.firstOrNull()
     }
 }
