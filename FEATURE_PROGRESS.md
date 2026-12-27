@@ -24,7 +24,8 @@ Legend: `[x]` done and present in code, `[ ]` pending. Details and evidence: SPE
 - [ ] Reuse HTTP connections / measure per-call latency on device; batch preset apply (A4)
 - [ ] Re-discover when cached IP fails (A3)
 - [ ] `NetworkCallback` reconnect ping (A15)
-- [ ] RenderingControl event subscription + NOTIFY receiver, live UI sync (A6)
+- [x] RenderingControl event subscription + NOTIFY receiver in AutoService (A6; unverified on a real Beam)
+- [ ] Live UI sync: apply `live` from /status to phone controls; re-subscribe on IP change; unit tests for `SonosEvents.parse`
 - [ ] Idle back-off for Shield poll (A9)
 - [ ] Authenticate or restrict :8095; bound client threads (A8)
 - [ ] Release signing key from CI secret instead of committed debug key (A13)

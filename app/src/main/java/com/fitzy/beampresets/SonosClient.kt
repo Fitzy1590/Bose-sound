@@ -44,7 +44,8 @@ class SonosClient(private val ip: String) {
             if (code !in 200..299) throw IOException("The Beam refused $action (HTTP $code)")
             return text
         } finally {
-            conn.disconnect()
+            // No disconnect(): fully read responses let the JVM keep the socket alive for the next SOAP call.
+            if (conn.responseCode !in 200..299) conn.errorStream?.close()
         }
     }
 
@@ -168,7 +169,7 @@ class SonosClient(private val ip: String) {
 
         fun describeFormat(code: Long): String = FORMATS[code] ?: "Unknown format ($code)"
 
-        /** Finds Sonos speakers on the local network. Blocks for about 3 seconds. */
+        /** Finds Sonos speakers on the local network. Blocks for about 2 seconds. */
         fun discover(context: Context): List<Pair<String, String>> {
             val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             val lock = wifi?.createMulticastLock("beam-presets")?.apply {
@@ -187,7 +188,7 @@ class SonosClient(private val ip: String) {
                     val group = InetAddress.getByName("239.255.255.250")
                     repeat(2) { socket.send(DatagramPacket(msg, msg.size, group, 1900)) }
                     val buf = ByteArray(2048)
-                    val end = System.currentTimeMillis() + 3000
+                    val end = System.currentTimeMillis() + 2000
                     while (System.currentTimeMillis() < end) {
                         val packet = DatagramPacket(buf, buf.size)
                         try {
@@ -201,8 +202,34 @@ class SonosClient(private val ip: String) {
             } finally {
                 lock?.release()
             }
-            return ips.mapNotNull { ip -> SonosClient(ip).describe()?.let { ip to it } }
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(ips.size.coerceIn(1, 8))
+            val found = try {
+                ips.map { ip -> pool.submit<Pair<String, String>?> { SonosClient(ip).describe()?.let { ip to it } } }
+                    .mapNotNull { runCatching { it.get() }.getOrNull() }
+            } finally {
+                pool.shutdown()
+            }
+            return found
                 .sortedByDescending { (_, name) -> isSoundbar(name) }
+        }
+
+        @Volatile private var lastRelocate = 0L
+
+        /**
+         * After a failed call: looks for the saved Beam by name and saves its new IP (DHCP change).
+         * Returns the new IP, or null if nothing changed, not found, or tried in the last 30 s.
+         * Blocks about 2 seconds, so call off the main thread.
+         */
+        fun relocate(context: Context, store: Store): String? {
+            val now = System.currentTimeMillis()
+            if (now - lastRelocate < 30_000) return null
+            lastRelocate = now
+            val name = store.beamName ?: return null
+            val ip = runCatching { discover(context) }.getOrDefault(emptyList())
+                .firstOrNull { it.second == name }?.first ?: return null
+            if (ip == store.beamIp) return null
+            store.beamIp = ip
+            return ip
         }
 
         fun isSoundbar(name: String): Boolean =
