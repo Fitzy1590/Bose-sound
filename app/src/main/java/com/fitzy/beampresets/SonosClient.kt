@@ -1,6 +1,7 @@
 package com.fitzy.beampresets
 
 import android.content.Context
+import android.net.Network
 import android.net.wifi.WifiManager
 import java.io.IOException
 import java.net.DatagramPacket
@@ -138,11 +139,12 @@ class SonosClient(private val ip: String) {
     }.getOrNull()
 
     /** "Living Room (Sonos Beam)" or null if this isn't a Sonos speaker. */
-    fun describe(): String? {
-        val conn = URL("http://$ip:1400/xml/device_description.xml").openConnection() as HttpURLConnection
+    fun describe(network: Network? = null, connectMs: Int = 2000, readMs: Int = 3000): String? {
+        val url = URL("http://$ip:1400/xml/device_description.xml")
+        val conn = (network?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
         return try {
-            conn.connectTimeout = 2000
-            conn.readTimeout = 3000
+            conn.connectTimeout = connectMs
+            conn.readTimeout = readMs
             val xml = conn.inputStream.bufferedReader().use { it.readText() }
             val room = tag(xml, "roomName") ?: return null
             val model = tag(xml, "modelName")
@@ -179,6 +181,7 @@ class SonosClient(private val ip: String) {
             val ips = LinkedHashSet<String>()
             try {
                 DatagramSocket().use { socket ->
+                    LanScan.wifiNetwork(context)?.let { runCatching { it.bindSocket(socket) } }
                     socket.soTimeout = 700
                     val msg = ("M-SEARCH * HTTP/1.1\r\n" +
                         "HOST: 239.255.255.250:1900\r\n" +
@@ -209,7 +212,9 @@ class SonosClient(private val ip: String) {
             } finally {
                 pool.shutdown()
             }
-            return found
+            if (found.isNotEmpty()) return found.sortedByDescending { (_, name) -> isSoundbar(name) }
+            // Multicast got nothing (router filtering, AP isolation, wrong interface): ask every address directly.
+            return LanScan.scan(context) { host, net -> SonosClient(host).describe(net, 400, 1500)?.let { host to it } }
                 .sortedByDescending { (_, name) -> isSoundbar(name) }
         }
 
