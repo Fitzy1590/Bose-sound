@@ -67,6 +67,10 @@ class AutoService : NotificationListenerService() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var store: Store
     private var server: ServerSocket? = null
+    // At most 8 requests at once and 8 waiting; the :8095 server has no auth.
+    private val clients = java.util.concurrent.ThreadPoolExecutor(
+        2, 8, 30, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.ArrayBlockingQueue(8),
+    )
     private var nsd: NsdManager? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
 
@@ -377,7 +381,11 @@ class AutoService : NotificationListenerService() {
         Thread({
             while (!socket.isClosed) {
                 val client = try { socket.accept() } catch (e: Exception) { break }
-                Thread({ handle(client) }, "beam-http-client").start()
+                try {
+                    clients.execute { handle(client) }
+                } catch (e: java.util.concurrent.RejectedExecutionException) {
+                    runCatching { client.close() } // busy: drop extra connections instead of piling up threads
+                }
             }
         }, "beam-http").start()
     }
